@@ -2,7 +2,12 @@ param(
     [Parameter(Mandatory)][string]$Sdk,
     [Parameter(Mandatory)][string]$Jdk,
     [Parameter(Mandatory)][string]$Zig,
-    [string]$OutDir = (Join-Path $PSScriptRoot 'build')
+    [string]$OutDir = (Join-Path $PSScriptRoot 'build'),
+    # 自己的签名密钥：提供 Keystore 后不再生成本地测试密钥
+    [string]$Keystore,
+    [string]$StorePass,
+    [string]$KeyAlias,
+    [string]$KeyPass
 )
 
 $ErrorActionPreference = 'Stop'
@@ -14,10 +19,38 @@ function Invoke-Tool([string]$Executable, [string[]]$Arguments) {
     }
 }
 
+function Resolve-ProjectPath([string]$Path) {
+    if (-not $Path) { return $Path }
+    if (Test-Path -LiteralPath $Path) { return (Resolve-Path -LiteralPath $Path).Path }
+    $fromRoot = Join-Path $PSScriptRoot $Path
+    if (Test-Path -LiteralPath $fromRoot) { return (Resolve-Path -LiteralPath $fromRoot).Path }
+    return $Path
+}
+
+$Zig = Resolve-ProjectPath $Zig
+$Keystore = Resolve-ProjectPath $Keystore
 $env:JAVA_HOME = (Resolve-Path -LiteralPath $Jdk).Path
 $java = Join-Path $env:JAVA_HOME 'bin'
 $tools = Join-Path $Sdk 'build-tools/37.0.0'
 $android = Join-Path $Sdk 'platforms/android-37.0/android.jar'
+
+# 提前校验工具链，避免路径错误时 javac 只报 "程序包 android 不存在"
+$required = @(
+    (Join-Path $java 'javac.exe'),
+    (Join-Path $java 'jar.exe'),
+    (Join-Path $java 'keytool.exe'),
+    $android,
+    (Join-Path $tools 'd8.bat'),
+    (Join-Path $tools 'aapt2.exe'),
+    (Join-Path $tools 'zipalign.exe'),
+    (Join-Path $tools 'apksigner.bat'),
+    $Zig
+)
+$missing = @($required | Where-Object { -not (Test-Path -LiteralPath $_) })
+if ($missing.Count -gt 0) {
+    throw "Missing toolchain files:$([Environment]::NewLine)  $($missing -join "$([Environment]::NewLine)  ")`nCheck that -Sdk points at the SDK root (contains platforms/android-37.0 and build-tools/37.0.0)."
+}
+
 $null = New-Item -ItemType Directory -Force -Path $OutDir
 $OutDir = (Resolve-Path -LiteralPath $OutDir).Path
 $classes = Join-Path $OutDir 'classes'
@@ -84,16 +117,42 @@ Invoke-Tool "$java/jar.exe" @('--update', '--no-compress', '--file', $unsigned,
     '-C', $OutDir, 'classes.dex', '-C', $OutDir, 'lib', '-C', $PSScriptRoot, 'META-INF/xposed')
 Invoke-Tool "$tools/zipalign.exe" @('-P', '16', '-f', '4', $unsigned, $aligned)
 
-$keystore = Join-Path $OutDir 'local-test-signing.p12'
-if (-not (Test-Path -LiteralPath $keystore)) {
-    Invoke-Tool "$java/keytool.exe" @('-genkeypair', '-storetype', 'PKCS12', '-keystore', $keystore,
-        '-storepass', 'android', '-alias', 'navxiaoai', '-keyalg', 'RSA',
-        '-keysize', '3072', '-validity', '3650', '-dname', 'CN=Nav XiaoAI Local Build')
+if ($Keystore) {
+    if (-not (Test-Path -LiteralPath $Keystore)) {
+        throw "Keystore not found: $Keystore"
+    }
+    if (-not $KeyAlias) { throw 'Keystore requires -KeyAlias.' }
+    if (-not $StorePass) {
+        $passwordFile = Join-Path $OutDir 'XiaoaiOpt-signing-password.dpapi'
+        if (Test-Path -LiteralPath $passwordFile) {
+            $securePass = Get-Content -LiteralPath $passwordFile -Raw | ConvertTo-SecureString
+        } else {
+            $securePass = Read-Host 'Keystore password' -AsSecureString
+        }
+        $pointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($securePass)
+        try { $StorePass = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($pointer) }
+        finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($pointer) }
+    }
+    if (-not $KeyPass) { $KeyPass = $StorePass }
+    $env:XIAOAIOPT_STORE_PASS = $StorePass
+    $env:XIAOAIOPT_KEY_PASS = $KeyPass
+    $signArgs = @('sign', '--ks', $Keystore, '--ks-key-alias', $KeyAlias,
+        '--ks-pass', 'env:XIAOAIOPT_STORE_PASS', '--key-pass', 'env:XIAOAIOPT_KEY_PASS')
+}
+else {
+    $keystore = Join-Path $OutDir 'local-test-signing.p12'
+    if (-not (Test-Path -LiteralPath $keystore)) {
+        Invoke-Tool "$java/keytool.exe" @('-genkeypair', '-storetype', 'PKCS12', '-keystore', $keystore,
+            '-storepass', 'android', '-alias', 'navxiaoai', '-keyalg', 'RSA',
+            '-keysize', '3072', '-validity', '3650', '-dname', 'CN=Nav XiaoAI Local Build')
+    }
+    $signArgs = @('sign', '--ks', $keystore, '--ks-key-alias', 'navxiaoai',
+        '--ks-pass', 'pass:android')
 }
 [xml]$manifestXml = Get-Content -LiteralPath $manifest -Raw
 $version = $manifestXml.DocumentElement.GetAttribute('versionName', 'http://schemas.android.com/apk/res/android')
 $apk = Join-Path $OutDir "XiaoaiOpt-v$version.apk"
-Invoke-Tool "$tools/apksigner.bat" @('sign', '--ks', $keystore, '--ks-key-alias', 'navxiaoai',
-    '--ks-pass', 'pass:android', '--out', $apk, $aligned)
+try { Invoke-Tool "$tools/apksigner.bat" ($signArgs + @('--out', $apk, $aligned)) }
+finally { Remove-Item Env:XIAOAIOPT_STORE_PASS, Env:XIAOAIOPT_KEY_PASS -ErrorAction SilentlyContinue }
 Invoke-Tool "$tools/apksigner.bat" @('verify', '--verbose', $apk)
 Get-Item -LiteralPath $apk

@@ -24,4 +24,14 @@
 
 APK 和本地测试签名密钥默认生成到 `build`。保留本地密钥可用同一签名构建后续版本。
 
+正式发布时，使用稳定的签名密钥构建：
+
+```powershell
+./build.ps1 -Sdk 'C:/path/to/Android/Sdk' -Jdk 'C:/path/to/jdk-17' -Zig 'C:/path/to/zig.exe' -Keystore 'C:/path/to/release.p12' -KeyAlias 'your-alias'
+```
+
+省略 `-StorePass` 时脚本会安全地提示输入密码。请备份密钥，并在所有更新中使用同一个签名证书。
+
+1.2.4 将 Android 包名改为 `io.github.pdsb001.xiaoaiopt` 以符合 LSPosed 模块仓库要求。Android 将其识别为新应用；从 1.2.3 升级时请先卸载旧版，再安装新版，并在 LSPosed 中重新启用模块和作用域。
+
 手势选项的 Dart 结构参考 [HyperTweak 的选项过滤器](https://github.com/TakeKazeX/HyperTweak/blob/main/app/src/main/cpp/NativeRules/rules/xiaoai_gesture_target.inc)，并在上述桌面 APK 上核对。

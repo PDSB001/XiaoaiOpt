@@ -1,4 +1,8 @@
 /build/
+/.tools/
 *.p12
 *.jks
 *.keystore
+*.dpapi
+/.idea/
+*.iml
