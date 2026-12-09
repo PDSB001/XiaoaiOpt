@@ -27,14 +27,29 @@ static int install_started;
 void *original_predicate __attribute__((visibility("hidden")));
 extern void gesture_predicate(void) __attribute__((visibility("hidden")));
 
-// com.miui.home RELEASE-8.01.02.9259. Match the full Dart predicate before use.
+// Both launcher builds use the same Dart predicate and object layout.
 static const uint32_t predicate_code[] = {
     0xa9bf79fd, 0xaa0f03fd, 0xd10021ef, 0xf9400fa0, 0xb8417001, 0x8b1c8021,
     0xf9400ba0, 0xf840b002, 0xf81f83a2, 0xb840f020, 0x8b1c8000, 0xaa0003e1,
     0x9400000a, 0xf85f83a1, 0x8a000022, 0xb5000062, 0x9100c2c0, 0x14000002,
     0x910082c0, 0xaa1d03ef, 0xa8c179fd, 0xd65f03c0
 };
-static const uintptr_t predicate_offset = 0x141a0cc;
+struct LauncherLayout {
+    uintptr_t predicate_offset;
+    uintptr_t double_click_pool_offset;
+};
+
+static const struct LauncherLayout launcher_layouts[] = {
+    {0x141a0cc, 349616}, // RELEASE-8.01.02.9259
+    {0x140eec4, 349672}, // RELEASE-8.01.02.9239
+};
+
+static uintptr_t double_click_pool_offset;
+
+struct PredicateMatch {
+    const uint32_t *entry;
+    uintptr_t double_click_pool_offset;
+};
 
 static int equals(const char *left, const char *right) {
     while (*left == *right && *right != '\0') {
@@ -86,7 +101,7 @@ int allow_voice_double_tap(uintptr_t option, uintptr_t closure, uintptr_t heap, 
     if (load_pointer(option + 11) != 2) return 0;
     uintptr_t context = object_field(closure, 23, heap);
     if (!(context & 1)) return 0;
-    uintptr_t reference = load_pointer(pool + 349616);
+    uintptr_t reference = load_pointer(pool + double_click_pool_offset);
     if (!dart_string_is(reference, reference, "NavDoubleClick", 14)) return 0;
     uintptr_t trigger = object_field(context, 15, heap);
     uintptr_t entity = object_field(option, 7, heap);
@@ -97,30 +112,37 @@ int allow_voice_double_tap(uintptr_t option, uintptr_t closure, uintptr_t heap, 
 static int find_predicate(struct LibraryInfo *image, size_t size, void *result) {
     if (size < offsetof(struct LibraryInfo, count) + sizeof(image->count)
             || !is_dart_image(image->name)) return 0;
+    struct PredicateMatch *match = result;
     for (unsigned i = 0; i < image->count; ++i) {
         const struct ProgramHeader *segment = image->headers + i;
         if (segment->type != 1 || (segment->flags & 5) != 5
-                || predicate_offset < segment->vaddr || segment->memory_size < sizeof(predicate_code)
-                || predicate_offset - segment->vaddr > segment->memory_size - sizeof(predicate_code)) {
-            continue;
+                || segment->memory_size < sizeof(predicate_code)) continue;
+        for (unsigned j = 0; j < sizeof(launcher_layouts) / sizeof(launcher_layouts[0]); ++j) {
+            const struct LauncherLayout *layout = launcher_layouts + j;
+            uintptr_t offset = layout->predicate_offset;
+            if (offset < segment->vaddr
+                    || offset - segment->vaddr > segment->memory_size - sizeof(predicate_code)) continue;
+            const uint32_t *entry = (const uint32_t *)(image->base + offset);
+            unsigned k = 0;
+            while (k < sizeof(predicate_code) / sizeof(predicate_code[0])
+                    && entry[k] == predicate_code[k]) ++k;
+            if (k != sizeof(predicate_code) / sizeof(predicate_code[0])) continue;
+            match->entry = entry;
+            match->double_click_pool_offset = layout->double_click_pool_offset;
+            return 1;
         }
-        const uint32_t *entry = (const uint32_t *)(image->base + predicate_offset);
-        for (unsigned j = 0; j < sizeof(predicate_code) / sizeof(*entry); ++j) {
-            if (entry[j] != predicate_code[j]) return 1;
-        }
-        *(const uint32_t **)result = entry;
-        return 1;
     }
     return 1;
 }
 
 static void install_if_mapped(void) {
     if (__atomic_load_n(&install_started, __ATOMIC_ACQUIRE)) return;
-    const uint32_t *target = NULL;
-    int found = dl_iterate_phdr(find_predicate, &target);
+    struct PredicateMatch match = {0};
+    int found = dl_iterate_phdr(find_predicate, &match);
     if (!found) return;
     if (__atomic_exchange_n(&install_started, 1, __ATOMIC_ACQ_REL)) return;
     const char *tag = "NavXiaoAiRestore";
+    const uint32_t *target = match.entry;
     if (target == NULL) {
         __android_log_write(5, tag, "Launcher Dart image does not match the verified build");
         return;
@@ -133,6 +155,7 @@ static void install_if_mapped(void) {
         __android_log_write(5, tag, "Launcher hook page could not be locked");
         return;
     }
+    double_click_pool_offset = match.double_click_pool_offset;
     if (install_hook((void *)target, (void *)gesture_predicate, &original_predicate) != 0
             || original_predicate == NULL) {
         munlock((const void *)page, span);
