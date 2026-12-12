@@ -27,7 +27,7 @@ static int install_started;
 void *original_predicate __attribute__((visibility("hidden")));
 extern void gesture_predicate(void) __attribute__((visibility("hidden")));
 
-// Both launcher builds use the same Dart predicate and object layout.
+// These launcher builds share the predicate instructions and field layout.
 static const uint32_t predicate_code[] = {
     0xa9bf79fd, 0xaa0f03fd, 0xd10021ef, 0xf9400fa0, 0xb8417001, 0x8b1c8021,
     0xf9400ba0, 0xf840b002, 0xf81f83a2, 0xb840f020, 0x8b1c8000, 0xaa0003e1,
@@ -37,18 +37,20 @@ static const uint32_t predicate_code[] = {
 struct LauncherLayout {
     uintptr_t predicate_offset;
     uintptr_t double_click_pool_offset;
+    uint32_t option_class_id;
 };
 
 static const struct LauncherLayout launcher_layouts[] = {
-    {0x141a0cc, 349616}, // RELEASE-8.01.02.9259
-    {0x140eec4, 349672}, // RELEASE-8.01.02.9239
+    {0x141a0cc, 349616, 3929}, // RELEASE-8.01.02.9259
+    {0x140eec4, 349672, 3929}, // RELEASE-8.01.02.9239
+    {0x168d2e4, 387208, 4007}, // RELEASE-8.01.03.338-261102-11302144-R
 };
 
-static uintptr_t double_click_pool_offset;
+static const struct LauncherLayout *active_layout;
 
 struct PredicateMatch {
     const uint32_t *entry;
-    uintptr_t double_click_pool_offset;
+    const struct LauncherLayout *layout;
 };
 
 static int equals(const char *left, const char *right) {
@@ -97,11 +99,13 @@ static int dart_string_is(uintptr_t object, uintptr_t reference,
 
 __attribute__((visibility("hidden")))
 int allow_voice_double_tap(uintptr_t option, uintptr_t closure, uintptr_t heap, uintptr_t pool) {
-    if (!(option & 1) || !(closure & 1) || class_id(option) != 3929) return 0;
+    const struct LauncherLayout *layout = __atomic_load_n(&active_layout, __ATOMIC_ACQUIRE);
+    if (layout == NULL || !(option & 1) || !(closure & 1)
+            || class_id(option) != layout->option_class_id) return 0;
     if (load_pointer(option + 11) != 2) return 0;
     uintptr_t context = object_field(closure, 23, heap);
     if (!(context & 1)) return 0;
-    uintptr_t reference = load_pointer(pool + double_click_pool_offset);
+    uintptr_t reference = load_pointer(pool + layout->double_click_pool_offset);
     if (!dart_string_is(reference, reference, "NavDoubleClick", 14)) return 0;
     uintptr_t trigger = object_field(context, 15, heap);
     uintptr_t entity = object_field(option, 7, heap);
@@ -128,7 +132,7 @@ static int find_predicate(struct LibraryInfo *image, size_t size, void *result) 
                     && entry[k] == predicate_code[k]) ++k;
             if (k != sizeof(predicate_code) / sizeof(predicate_code[0])) continue;
             match->entry = entry;
-            match->double_click_pool_offset = layout->double_click_pool_offset;
+            match->layout = layout;
             return 1;
         }
     }
@@ -155,7 +159,7 @@ static void install_if_mapped(void) {
         __android_log_write(5, tag, "Launcher hook page could not be locked");
         return;
     }
-    double_click_pool_offset = match.double_click_pool_offset;
+    __atomic_store_n(&active_layout, match.layout, __ATOMIC_RELEASE);
     if (install_hook((void *)target, (void *)gesture_predicate, &original_predicate) != 0
             || original_predicate == NULL) {
         munlock((const void *)page, span);
