@@ -16,14 +16,27 @@ final class PowerWakeAnimation {
     private static final String TAG = "NavXiaoAiRestore";
     private static final String GESTURE_ORIGIN_PREFIX = Intent.ACTION_ASSIST + "&&";
 
+    private static final String[][] ANIMATION_LAYOUTS = {
+            {"b1", "h2", "b2", "y6", "a1"}, // 8.3.50.9319
+            {"a1", "g2", "a2", "x6", "R0"}, // 8.3.40.9022
+    };
+
     private PowerWakeAnimation() {}
 
     static void install(XposedModule module, ClassLoader loader, BooleanSupplier voiceSelected) {
+        for (String[] layout : ANIMATION_LAYOUTS) {
+            if (installLayout(module, loader, voiceSelected, layout)) return;
+        }
+        Log.i(TAG, "No matching XiaoAI PowerWake animation layout");
+    }
+
+    private static boolean installLayout(XposedModule module, ClassLoader loader,
+                                         BooleanSupplier voiceSelected, String[] layout) {
         try {
-            Class<?> manager = loader.loadClass("com.xiaomi.voiceassistant.mainui.b1");
-            Class<?> state = loader.loadClass("com.xiaomi.voiceassistant.widget.h2");
-            Class<?> floatPanel = loader.loadClass("com.xiaomi.voiceassistant.widget.b2");
-            Class<?> origin = loader.loadClass("com.xiaomi.voiceassistant.utils.y6");
+            Class<?> manager = loader.loadClass("com.xiaomi.voiceassistant.mainui." + layout[0]);
+            Class<?> state = loader.loadClass("com.xiaomi.voiceassistant.widget." + layout[1]);
+            Class<?> floatPanel = loader.loadClass("com.xiaomi.voiceassistant.widget." + layout[2]);
+            Class<?> origin = loader.loadClass("com.xiaomi.voiceassistant.utils." + layout[3]);
             Field bottomEffect = manager.getDeclaredField("d");
             if (!View.class.isAssignableFrom(bottomEffect.getType())) {
                 throw new NoSuchFieldException("Native bottom wake animation view");
@@ -36,7 +49,7 @@ final class PowerWakeAnimation {
             Method supported = manager.getMethod("isPowerWakeEffectEnabled");
             Method active = floatPanel.getMethod("isPowerWakeMode");
             Method setMode = floatPanel.getMethod("setPowerWakeMode", boolean.class);
-            Method startPowerWake = manager.getDeclaredMethod("a1");
+            Method startPowerWake = manager.getDeclaredMethod(layout[4]);
             startPowerWake.setAccessible(true);
 
             module.deoptimize(update);
@@ -65,8 +78,12 @@ final class PowerWakeAnimation {
                 return original;
             });
             Log.i(TAG, "Parallel double tap animation hook installed");
-        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+            return true;
+        } catch (ReflectiveOperationException ignored) {
+            return false;
+        } catch (RuntimeException | LinkageError error) {
             Log.w(TAG, "PowerWake animation unavailable on this XiaoAI build", error);
+            return false;
         }
     }
 
