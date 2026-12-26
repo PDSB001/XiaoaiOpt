@@ -58,6 +58,7 @@ static const struct LauncherLayout launcher_layouts[] = {
     {0x16b3610, 405440, 4040}, // 8.01.03.1029
     {0x16b1a3c, 405440, 4040}, // 8.01.03.1032
     {0x16b18a0, 405456, 4040}, // 8.01.03.1036
+    {0x1762a1c, 411480, 4068}, // 8.01.03.1383
 };
 
 static const struct LauncherLayout *active_layout;

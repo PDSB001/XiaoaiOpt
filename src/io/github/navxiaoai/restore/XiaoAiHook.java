@@ -16,15 +16,19 @@ public final class XiaoAiHook extends XposedModule {
     private static final String TAG = "NavXiaoAiRestore";
     private static final String FUNCTION_KEY = "voice_assist_function_key";
     private static final String SOURCE_KEY = "voice_assist_start_from_key";
+    private static final String ORIGINAL_SOURCE_KEY = "navxiaoai_original_source";
 
     private static final String[][] VOICE_LAYOUTS = {
-            {"g3", "B0", "nk1.b"}, // 8.3.50.9319
-            {"f3", "B0", "nk1.b"}, // 8.3.40.9022
-            {"x2", "l0", "lj1.b"}, // 8.2.82 / 8.2.90 / 8.2.100
+            {"g3", "isNeedPullUpKeyboard", "B0", "nk1.b"}, // 8.3.50.9319
+            {"f3", "isNeedPullUpKeyboard", "B0", "nk1.b"}, // 8.3.40.9022
+            {"x2", "isNeedPullUpKeyboard", "l0", "lj1.b"}, // 8.2.82 / 8.2.90 / 8.2.100
+            {"r2", "c", "B0", "pl0.b", "power_route"}, // 8.4.30.1022
     };
 
     private String process;
     private volatile Context voiceContext;
+    private static volatile boolean rewritePowerRoute;
+    private static volatile boolean rewrittenDoubleTap;
 
     @Override
     public void onModuleLoaded(ModuleLoadedParam param) {
@@ -60,9 +64,12 @@ public final class XiaoAiHook extends XposedModule {
                 if (voiceContext == null) {
                     voiceContext = ((Service) chain.getThisObject()).getApplicationContext();
                 }
+                rewriteDoubleTapIntent((Intent) chain.getArg(0));
                 return chain.proceed();
             });
             hook(gate).intercept(chain -> {
+                Intent intent = (Intent) chain.getArg(0);
+                rewriteDoubleTapIntent(intent);
                 Object original = chain.proceed();
                 if (Boolean.TRUE.equals(original) && isSelectedVoiceDoubleTap((Intent) chain.getArg(0))) {
                     Log.i(TAG, "Selected double tap voice action");
@@ -77,16 +84,55 @@ public final class XiaoAiHook extends XposedModule {
         }
     }
 
+    private void rewriteDoubleTapIntent(Intent intent) {
+        if (intent == null || !Intent.ACTION_ASSIST.equals(intent.getAction())) return;
+        if (!rewritePowerRoute) {
+            rewrittenDoubleTap = false;
+            return;
+        }
+        String original = intent.getStringExtra(ORIGINAL_SOURCE_KEY);
+        if (original != null && isGestureBarSource(original)) {
+            rewrittenDoubleTap = true;
+            return;
+        }
+        String source = intent.getStringExtra(SOURCE_KEY);
+        if (!isGestureBarSource(source)) {
+            boolean powerKeyEvent = intent.hasExtra("key_action")
+                    || intent.hasExtra("key_event_time")
+                    || intent.hasExtra("long_press_event_time")
+                    || intent.hasExtra("powerGuide");
+            rewrittenDoubleTap = "long_press_power_launch_xiaoai".equals(source)
+                    && !intent.hasExtra(FUNCTION_KEY)
+                    && !powerKeyEvent;
+            return;
+        }
+        if (!isVoiceDoubleTapSelected()) {
+            rewrittenDoubleTap = false;
+            return;
+        }
+        intent.putExtra(ORIGINAL_SOURCE_KEY, source);
+        intent.putExtra(SOURCE_KEY, "long_press_power_launch_xiaoai");
+        intent.removeExtra(FUNCTION_KEY);
+        intent.removeExtra("is_keyboard_input_open");
+        rewrittenDoubleTap = true;
+        Log.i(TAG, "Rewrote double tap to the XiaoAI voice power-key route");
+    }
+
+    static boolean isRewrittenDoubleTap() {
+        return rewrittenDoubleTap;
+    }
+
     private static Method[] resolveVoiceMethods(ClassLoader loader, Class<?> service)
             throws NoSuchMethodException {
         for (String[] layout : VOICE_LAYOUTS) {
             try {
                 Class<?> keyboard = loader.loadClass("com.xiaomi.voiceassistant.utils." + layout[0]);
-                Method gate = keyboard.getDeclaredMethod("isNeedPullUpKeyboard", Intent.class);
-                Method dispatch = service.getDeclaredMethod(layout[1], Intent.class, String.class,
+                Method gate = keyboard.getDeclaredMethod(layout[1], Intent.class);
+                Method dispatch = service.getDeclaredMethod(layout[2], Intent.class, String.class,
                         boolean.class, boolean.class, boolean.class, boolean.class,
-                        String.class, loader.loadClass(layout[2]));
+                        String.class, loader.loadClass(layout[3]));
                 if (gate.getReturnType() == boolean.class && dispatch.getReturnType() == void.class) {
+                    rewritePowerRoute = layout.length > 4 && "power_route".equals(layout[4]);
                     return new Method[]{gate, dispatch};
                 }
             } catch (ClassNotFoundException | NoSuchMethodException ignored) {
@@ -97,12 +143,15 @@ public final class XiaoAiHook extends XposedModule {
     }
 
     private boolean isSelectedVoiceDoubleTap(Intent intent) {
-        if (intent == null || !Intent.ACTION_ASSIST.equals(intent.getAction())
-                || !"wake_up_voice_assist".equals(intent.getStringExtra(FUNCTION_KEY))) {
+        if (intent == null || !Intent.ACTION_ASSIST.equals(intent.getAction())) {
             return false;
         }
-        String source = intent.getStringExtra(SOURCE_KEY);
-        return isGestureBarSource(source) && isVoiceDoubleTapSelected();
+        String source = intent.getStringExtra(ORIGINAL_SOURCE_KEY);
+        if (source == null) source = intent.getStringExtra(SOURCE_KEY);
+        boolean voiceWake = "wake_up_voice_assist".equals(intent.getStringExtra(FUNCTION_KEY))
+                || "long_press_power_launch_xiaoai".equals(intent.getStringExtra(SOURCE_KEY))
+                && isGestureBarSource(source);
+        return voiceWake && isGestureBarSource(source) && isVoiceDoubleTapSelected();
     }
 
     static boolean isGestureBarSource(String source) {
