@@ -8,6 +8,7 @@ import android.view.ViewGroup;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.util.function.BooleanSupplier;
 
 import io.github.libxposed.api.XposedModule;
@@ -20,6 +21,7 @@ final class PowerWakeAnimation {
             {"b1", "h2", "b2", "y6", "a1", "d", "playAnimForUpdateStatus", "isPowerWakeEffectEnabled", "isPowerWakeMode", "setPowerWakeMode", "isRecognizing", "isGone", "", "", "", ""}, // 8.3.50.9319
             {"a1", "g2", "a2", "x6", "R0", "d", "playAnimForUpdateStatus", "isPowerWakeEffectEnabled", "isPowerWakeMode", "setPowerWakeMode", "isRecognizing", "isGone", "", "", "", ""}, // 8.3.40.9022
             {"FloatWakeupAnimManager", "d2", "x1", "y5", "I1", "f79097d", "b1", "P6", "P6", "qa", "l", "h", "a", "h0", "", "B1"}, // 8.4.30.1022
+            {"FloatWakeupAnimManager", "d2", "x1", "y5", "I1", "d", "b1", "P6", "P6", "ra", "l", "h", "a", "", "", "B1"}, // 8.4.31.1515
     };
 
     private PowerWakeAnimation() {}
@@ -79,6 +81,9 @@ final class PowerWakeAnimation {
             final Method supportedEffect = supported;
             Method active = floatPanel.getMethod(layout[8]);
             Method setMode = floatPanel.getMethod(layout[9], boolean.class);
+            if (!Modifier.isStatic(setMode.getModifiers()) || setMode.getReturnType() != void.class) {
+                return false;
+            }
             Method startPowerWake = manager.getDeclaredMethod(layout[4]);
             startPowerWake.setAccessible(true);
             Method startOriginalWake = null;

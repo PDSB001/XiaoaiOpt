@@ -22,7 +22,7 @@ public final class XiaoAiHook extends XposedModule {
             {"g3", "isNeedPullUpKeyboard", "B0", "nk1.b"}, // 8.3.50.9319
             {"f3", "isNeedPullUpKeyboard", "B0", "nk1.b"}, // 8.3.40.9022
             {"x2", "isNeedPullUpKeyboard", "l0", "lj1.b"}, // 8.2.82 / 8.2.90 / 8.2.100
-            {"r2", "c", "B0", "pl0.b", "power_route"}, // 8.4.30.1022
+            {"r2", "c", "B0", "pl0.b", "power_route"}, // 8.4.30.1022 / 8.4.31.1515
     };
 
     private String process;
